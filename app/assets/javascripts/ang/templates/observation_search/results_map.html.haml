@@ -1,11 +1,16 @@
 #obs-container{:class => "{{ fullscreen ? 'fullscreen-enabled' : '' }} {{ streetViewVisible ? 'street-view-enabled' : '' }} {{ streetViewStacked ? 'street-view-stacked' : '' }}"}
   #observations-street-view-panel{ "ng-show": "streetViewVisible" }
-    .street-view-location-delta.ng-cloak{ "ng-show": "streetViewLocationDelta", "ng-class": "{ 'is-near': streetViewLocationDeltaNear }" }
-      %span.street-view-location-delta-icon{"aria-hidden": "true"} 📍
-      {{ streetViewLocationDelta }}
+    .street-view-location-delta.ng-cloak{ "ng-show": "streetViewDistanceText", "ng-class": "{ 'is-near': streetViewLocationDeltaNear }" }
+      %span.street-view-direction-dial{"aria-hidden": "true"}
+        %span.street-view-direction-dial-hand{ "ng-style": "{ transform: 'rotate(' + streetViewDirectionDeg + 'deg)' }" }
+      %span.street-view-location-delta-text {{ streetViewDistanceText }}
     #observations-street-view
   #street-view-divider{ "ng-show": "streetViewVisible" }
   #map{ enable_show_all_layer: 'false', :class => "{{ fullscreen ? 'fullscreen' : '' }}"}
+  .map-location-delta.ng-cloak{ "ng-show": "streetViewMapDeltaText", "ng-class": "{ 'is-near': streetViewLocationDeltaNear }" }
+    %span.street-view-direction-dial{"aria-hidden": "true"}
+      %span.street-view-direction-dial-hand{ "ng-style": "{ transform: 'rotate(' + mapDirectionDeg + 'deg)' }" }
+    %span.map-location-delta-text {{ streetViewMapDeltaText }}
   .container.container-fixed
     #maprow.row
       #map-controls

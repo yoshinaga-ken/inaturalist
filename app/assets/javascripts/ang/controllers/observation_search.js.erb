@@ -1977,7 +1977,10 @@ var MapController = function (
     $scope.streetViewDirectionArrow = null;
     $scope.streetViewPegmanListeners = [];
     $scope.streetViewObservationLatLng = null;
-    $scope.streetViewLocationDelta = null;
+    $scope.streetViewMapDeltaText = null;
+    $scope.streetViewDistanceText = null;
+    $scope.streetViewDirectionDeg = 0;
+    $scope.mapDirectionDeg = 0;
     $scope.streetViewLocationDeltaNear = false;
     $scope.streetViewStacked = false;
     $scope.listSelectedObservation = null;
@@ -2424,37 +2427,110 @@ var MapController = function (
     if ( !_.isNumber( heading ) || _.isNaN( heading ) ) { return null; }
     return heading;
   };
-  // Arrow + magnitude for observation offset from the panorama (lat/lng deltas).
-  // Lat +: ← (observation north), lat -: →; lng +: ↓ (east), lng -: ↑ (west).
-  $scope.formatStreetViewLatDelta = function ( dLat ) {
-    if ( !_.isNumber( dLat ) || _.isNaN( dLat ) ) { return "←0"; }
-    var rounded = Math.round( dLat * 10000 ) / 10000;
-    var trimmed = Math.abs( rounded ).toFixed( 4 ).replace( /\.?0+$/, "" );
-    if ( rounded === 0 ) { return "←0"; }
-    return ( rounded > 0 ? "←" : "→" ) + trimmed;
-  };
-  $scope.formatStreetViewLngDelta = function ( dLng ) {
-    if ( !_.isNumber( dLng ) || _.isNaN( dLng ) ) { return "↓0"; }
+  // Delta text in map XY order (X=longitude, Y=latitude).
+  // lng+: → / lng-: ←, lat+: ↑ / lat-: ↓
+  $scope.formatStreetViewLngDeltaAsX = function ( dLng ) {
+    if ( !_.isNumber( dLng ) || _.isNaN( dLng ) ) { return "→0"; }
     var rounded = Math.round( dLng * 10000 ) / 10000;
     var trimmed = Math.abs( rounded ).toFixed( 4 ).replace( /\.?0+$/, "" );
-    if ( rounded === 0 ) { return "↓0"; }
-    return ( rounded > 0 ? "↓" : "↑" ) + trimmed;
+    if ( rounded === 0 ) { return "→0"; }
+    return ( rounded > 0 ? "→" : "←" ) + trimmed;
+  };
+  $scope.formatStreetViewLatDeltaAsY = function ( dLat ) {
+    if ( !_.isNumber( dLat ) || _.isNaN( dLat ) ) { return "↑0"; }
+    var rounded = Math.round( dLat * 10000 ) / 10000;
+    var trimmed = Math.abs( rounded ).toFixed( 4 ).replace( /\.?0+$/, "" );
+    if ( rounded === 0 ) { return "↑0"; }
+    return ( rounded > 0 ? "↑" : "↓" ) + trimmed;
+  };
+  $scope.computeLatLngDistanceMeters = function ( from, to ) {
+    if ( !from || !to ) { return null; }
+    if ( google.maps.geometry && google.maps.geometry.spherical ) {
+      var distance = google.maps.geometry.spherical.computeDistanceBetween( from, to );
+      if ( _.isNumber( distance ) && !_.isNaN( distance ) ) { return distance; }
+    }
+    return null;
+  };
+  $scope.formatStreetViewDistanceMeters = function ( meters ) {
+    if ( !_.isNumber( meters ) || _.isNaN( meters ) || meters < 0 ) { return "—"; }
+    if ( meters < 1 ) { return ( Math.round( meters * 10 ) / 10 ) + "m"; }
+    if ( meters < 1000 ) { return Math.round( meters ) + "m"; }
+    return ( Math.round( meters / 100 ) / 10 ).toFixed( 1 ) + "km";
+  };
+  $scope.computeMarkerDirectionInViewerFrame = function ( pano, obs, pov ) {
+    var headingRad = ( ( Number( pov && pov.heading ) || 0 ) * Math.PI ) / 180;
+    var pitchRad = ( ( Number( pov && pov.pitch ) || 0 ) * Math.PI ) / 180;
+    var earthRadius = 6378137;
+    var lat0Rad = ( pano.lat( ) * Math.PI ) / 180;
+    var north = ( ( ( obs.lat( ) - pano.lat( ) ) * Math.PI ) / 180 ) * earthRadius;
+    var east = ( ( ( obs.lng( ) - pano.lng( ) ) * Math.PI ) / 180 ) * earthRadius * Math.cos( lat0Rad );
+    var distance = Math.hypot( north, east );
+    if ( distance < 0.5 ) {
+      return { forward: 1, right: 0, up: 0 };
+    }
+    var dNorth = north / distance;
+    var dEast = east / distance;
+    var forwardEast = Math.sin( headingRad ) * Math.cos( pitchRad );
+    var forwardNorth = Math.cos( headingRad ) * Math.cos( pitchRad );
+    var forwardUp = Math.sin( pitchRad );
+    var rightEast = Math.cos( headingRad );
+    var rightNorth = -Math.sin( headingRad );
+    var upEast = -Math.sin( headingRad ) * Math.sin( pitchRad );
+    var upNorth = -Math.cos( headingRad ) * Math.sin( pitchRad );
+    var upUp = Math.cos( pitchRad );
+    return {
+      forward: dEast * forwardEast + dNorth * forwardNorth + forwardUp * 0,
+      right: dEast * rightEast + dNorth * rightNorth,
+      up: dEast * upEast + dNorth * upNorth + upUp * 0
+    };
+  };
+  $scope.computeStreetViewDirectionDegrees = function ( pano, obs, pov ) {
+    var frame = $scope.computeMarkerDirectionInViewerFrame( pano, obs, pov );
+    var indicatorX = frame.right;
+    var indicatorY = frame.forward + frame.up;
+    var magnitude = Math.hypot( indicatorX, indicatorY );
+    if ( magnitude < 0.000001 ) { return 0; }
+    return ( Math.atan2( indicatorX, indicatorY ) * 180 ) / Math.PI;
+  };
+  $scope.computeMapDirectionDegrees = function ( pano, obs ) {
+    var bearing = $scope.streetViewHeadingToward( pano, obs );
+    if ( !_.isNumber( bearing ) || _.isNaN( bearing ) ) { return 0; }
+    var mapHeading = 0;
+    if ( $scope.map && _.isFunction( $scope.map.getHeading ) ) {
+      mapHeading = Number( $scope.map.getHeading( ) ) || 0;
+    }
+    var deg = bearing - mapHeading;
+    while ( deg <= -180 ) { deg += 360; }
+    while ( deg > 180 ) { deg -= 360; }
+    return deg;
   };
   $scope.updateStreetViewLocationDelta = function ( ) {
     var obs = $scope.streetViewObservationLatLng;
     var pano = $scope.streetViewPanorama && $scope.streetViewPanorama.getPosition( );
     if ( !obs || !pano || !$scope.streetViewVisible ) {
-      $scope.streetViewLocationDelta = null;
+      $scope.streetViewMapDeltaText = null;
+      $scope.streetViewDistanceText = null;
+      $scope.streetViewDirectionDeg = 0;
+      $scope.mapDirectionDeg = 0;
       $scope.streetViewLocationDeltaNear = false;
       return;
     }
     var dLat = obs.lat( ) - pano.lat( );
     var dLng = obs.lng( ) - pano.lng( );
+    var pov = $scope.streetViewPanorama.getPov( ) || { heading: 0, pitch: 0 };
+    var distanceMeters = $scope.computeLatLngDistanceMeters( pano, obs );
     $scope.streetViewLocationDeltaNear = Math.abs( dLat ) <= STREET_VIEW_LOCATION_NEAR_THRESHOLD
       && Math.abs( dLng ) <= STREET_VIEW_LOCATION_NEAR_THRESHOLD;
-    $scope.streetViewLocationDelta = "("
-      + $scope.formatStreetViewLatDelta( dLat ) + ", "
-      + $scope.formatStreetViewLngDelta( dLng ) + ")";
+    $scope.streetViewMapDeltaText = "("
+      + $scope.formatStreetViewLngDeltaAsX( dLng ) + ", "
+      + $scope.formatStreetViewLatDeltaAsY( dLat ) + ")";
+    $scope.streetViewDistanceText = $scope.formatStreetViewDistanceMeters( distanceMeters );
+    $scope.streetViewDirectionDeg = $scope.streetViewLocationDeltaNear
+      ? 0
+      : $scope.computeStreetViewDirectionDegrees( pano, obs, pov );
+    $scope.mapDirectionDeg = $scope.streetViewLocationDeltaNear
+      ? 0
+      : $scope.computeMapDirectionDegrees( pano, obs );
   };
   // Build an observation-shaped object for iNaturalist.Map.createObservationIcon
   // from the lighter search-result payload used in the list.
@@ -2558,6 +2634,8 @@ var MapController = function (
       } ),
       google.maps.event.addListener( $scope.streetViewPanorama, "pov_changed", function ( ) {
         $scope.updateStreetViewPegmanOverlays( );
+        $scope.updateStreetViewLocationDelta( );
+        if ( !$scope.$$phase ) { $scope.$apply( ); }
       } )
     );
   };
@@ -2638,7 +2716,10 @@ var MapController = function (
       $scope.clearStreetViewPegmanListeners( );
       $scope.hideStreetViewMapOverlays( );
       $scope.streetViewObservationLatLng = null;
-      $scope.streetViewLocationDelta = null;
+      $scope.streetViewMapDeltaText = null;
+      $scope.streetViewDistanceText = null;
+      $scope.streetViewDirectionDeg = 0;
+      $scope.mapDirectionDeg = 0;
       $scope.streetViewLocationDeltaNear = false;
       if ( $scope.streetViewToggleControl ) {
         $scope.streetViewToggleControl.classList.remove( "is-active" );

@@ -336,12 +336,14 @@ inat-taxon.split-taxon .icon {display: none;}
   width: 100%;
   height: 100%;
 }
-// Align with Google Street View fullscreen control (40×40px, 10px from top/end).
-.street-view-location-delta {
+// Street View / Map delta badges (bottom center).
+.street-view-location-delta,
+.map-location-delta {
   position: absolute;
-  top: 10px;
-  inset-inline-end: calc(10px + 40px + 8px);
-  z-index: 2;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 4;
   display: inline-flex;
   align-items: center;
   height: 40px;
@@ -356,12 +358,51 @@ inat-taxon.split-taxon .icon {display: none;}
   pointer-events: none;
   white-space: nowrap;
 }
-.street-view-location-delta-icon {
-  margin-inline-end: 4px;
+.map-location-delta {
+  z-index: 5;
 }
-.street-view-location-delta.is-near {
+// Center the map badge in the visible map pane (right side) while split view is active.
+#obs-container.street-view-enabled:not(.street-view-stacked) .map-location-delta {
+  left: calc(var(--sv-split, 40%) + (100% - var(--sv-split, 40%)) / 2);
+}
+.street-view-location-delta.is-near,
+.map-location-delta.is-near {
   background: rgba(34, 120, 60, 0.92);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.street-view-location-delta-text,
+.map-location-delta-text {
+  margin-inline-start: 2px;
+}
+.street-view-direction-dial {
+  position: relative;
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 50%;
+  margin-inline-end: 6px;
+  flex-shrink: 0;
+}
+.street-view-direction-dial-hand {
+  position: absolute;
+  left: calc(50% - 1px);
+  top: calc(50% - 7px);
+  width: 2px;
+  height: 7px;
+  background: #fff;
+  border-radius: 1px;
+  transform-origin: 50% 100%;
+}
+.street-view-direction-dial-hand::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 5px solid #fff;
 }
 #street-view-divider {
   display: none;
