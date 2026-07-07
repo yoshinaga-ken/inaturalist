@@ -474,6 +474,10 @@ inat-taxon.split-taxon .icon {display: none;}
   min-height: 0;
   z-index: 2;
 }
+.street-view-toggle-control-wrap {
+  margin: 17px 10px 10px 10px;
+  margin-inline-end: 8px;
+}
 .street-view-toggle-control {
   background: #fff;
   border: 0;
@@ -481,7 +485,7 @@ inat-taxon.split-taxon .icon {display: none;}
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
   cursor: pointer;
   height: 40px;
-  margin: 10px;
+  margin: 0;
   padding: 0;
   width: 40px;
 }

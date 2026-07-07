@@ -2752,9 +2752,17 @@ var MapController = function (
   $scope.setupStreetViewToggleControl = function ( ) {
     if ( !$scope.map || $scope.streetViewToggleControl ) { return; }
     var controlDiv = document.createElement( "div" );
+    controlDiv.className = "street-view-toggle-control-wrap";
+    // Google Maps control containers can override external CSS spacing.
+    // Use inline styles here so position tweaks reliably apply.
+    controlDiv.style.marginTop = "10px";
+    controlDiv.style.marginRight = "8px";
+    controlDiv.style.marginBottom = "7px";
+    controlDiv.style.marginLeft = "10px";
     var button = document.createElement( "button" );
     button.type = "button";
     button.className = "street-view-toggle-control";
+    button.style.transform = "translateY(6px)";
     button.setAttribute( "aria-label", "Street View" );
     button.title = "Street View";
     var img = document.createElement( "img" );
