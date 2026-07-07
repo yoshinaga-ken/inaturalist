@@ -5,7 +5,16 @@
         %span.street-view-direction-dial-hand{ "ng-style": "{ transform: 'rotate(' + streetViewDirectionDeg + 'deg)' }" }
       %span.street-view-location-delta-text {{ streetViewDistanceText }}
     #observations-street-view
-  #street-view-divider{ "ng-show": "streetViewVisible" }
+  #street-view-divider{
+    "ng-show": "streetViewVisible",
+    tabindex: "0",
+    role: "separator",
+    "aria-label": "Street View split divider",
+    "aria-orientation": "{{ streetViewStacked ? 'horizontal' : 'vertical' }}",
+    "aria-valuemin": "20",
+    "aria-valuemax": "80",
+    "aria-valuenow": "{{ streetViewSplitPercent }}"
+  }
   #map{ enable_show_all_layer: 'false', :class => "{{ fullscreen ? 'fullscreen' : '' }}"}
   .map-location-delta.ng-cloak{ "ng-show": "streetViewMapDeltaText", "ng-class": "{ 'is-near': streetViewLocationDeltaNear }" }
     %span.street-view-direction-dial{"aria-hidden": "true"}

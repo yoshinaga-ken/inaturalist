@@ -72,17 +72,17 @@ $( function ( ) {
   } ).then( function ( ) {
     return google.maps.importLibrary( "places" );
   } ).then( function ( ) {
-    return google.maps.importLibrary( "streetView" );
-  } )
-    .then( function ( ) {
-      loadMap3( );
-      initializeSearchController( );
-      initializeMapController( );
-    } )
-    .catch( function ( e ) {
+    loadMap3( );
+    initializeSearchController( );
+    initializeMapController( );
+    return google.maps.importLibrary( "streetView" ).catch( function ( e ) {
       // eslint-disable-next-line no-console
-      console.log( e );
+      console.log( "Street View library failed to load", e );
     } );
+  } ).catch( function ( e ) {
+    // eslint-disable-next-line no-console
+    console.log( e );
+  } );
 } );
 
 var application = angular.module( "ObservationSearch", [
@@ -1964,7 +1964,9 @@ var MapController = function (
       $scope.map,
       { hideFeatured: true }
     );
-    $scope.streetViewService = new google.maps.StreetViewService( );
+    $scope.streetViewService = google.maps.StreetViewService
+      ? new google.maps.StreetViewService( )
+      : null;
     $scope.streetViewVisible = false;
     $scope.streetViewSplitPercent = STREET_VIEW_DEFAULT_SPLIT;
     $scope.streetViewPanorama = null;
@@ -2659,6 +2661,17 @@ var MapController = function (
       $scope.streetViewDirectionArrow.setMap( null );
     }
   };
+  $scope.clearStreetViewPanoramaState = function ( ) {
+    if ( $scope.map ) { $scope.map.setStreetView( null ); }
+    $scope.clearStreetViewPegmanListeners( );
+    $scope.hideStreetViewMapOverlays( );
+    $scope.streetViewPanorama = null;
+    $scope.streetViewMapDeltaText = null;
+    $scope.streetViewDistanceText = null;
+    $scope.streetViewDirectionDeg = 0;
+    $scope.mapDirectionDeg = 0;
+    $scope.streetViewLocationDeltaNear = false;
+  };
   $scope.mountOrUpdateStreetViewPanorama = function ( position, lookAtLatLng ) {
     if ( !$scope.streetViewVisible ) { return; }
     var container = document.getElementById( "observations-street-view" );
@@ -2693,7 +2706,11 @@ var MapController = function (
     $scope.getStreetViewPanoramaWithFallback( latLng ).then( function ( data ) {
       if ( loadGeneration !== $scope.streetViewLoadGeneration ) { return; }
       if ( !$scope.streetViewVisible ) { return; }
-      if ( !data || !data.location || !data.location.latLng ) { return; }
+      if ( !data || !data.location || !data.location.latLng ) {
+        $scope.clearStreetViewPanoramaState( );
+        if ( !$scope.$$phase ) { $scope.$apply( ); }
+        return;
+      }
       $scope.mountOrUpdateStreetViewPanorama( data.location.latLng, lookAtLatLng );
       if ( !$scope.$$phase ) { $scope.$apply( ); }
     } );
@@ -2723,6 +2740,7 @@ var MapController = function (
       $scope.streetViewLocationDeltaNear = false;
       if ( $scope.streetViewToggleControl ) {
         $scope.streetViewToggleControl.classList.remove( "is-active" );
+        $scope.streetViewToggleControl.setAttribute( "aria-pressed", "false" );
       }
       setTimeout( function ( ) {
         $scope.triggerStreetViewResize( );
@@ -2733,6 +2751,7 @@ var MapController = function (
     $scope.streetViewVisible = true;
     if ( $scope.streetViewToggleControl ) {
       $scope.streetViewToggleControl.classList.add( "is-active" );
+      $scope.streetViewToggleControl.setAttribute( "aria-pressed", "true" );
     }
     $scope.streetViewStacked = $scope.isStreetViewStacked( );
     $scope.updateStreetViewSplitCSS( );
@@ -2764,6 +2783,7 @@ var MapController = function (
     button.className = "street-view-toggle-control";
     button.style.transform = "translateY(6px)";
     button.setAttribute( "aria-label", "Street View" );
+    button.setAttribute( "aria-pressed", "false" );
     button.title = "Street View";
     var img = document.createElement( "img" );
     img.src = STREET_VIEW_PEGMAN_ICON;
@@ -2786,6 +2806,14 @@ var MapController = function (
     var container = document.getElementById( "obs-container" );
     if ( !divider || !container ) { return; }
     var dragging = false;
+    var applySplitPercent = function ( percent ) {
+      var clamped = Math.max( STREET_VIEW_SPLIT_MIN, Math.min( STREET_VIEW_SPLIT_MAX, percent ) );
+      $scope.streetViewSplitPercent = clamped;
+      $scope.updateStreetViewSplitCSS( );
+      $scope.triggerStreetViewResize( );
+      $scope.updateViewControlsLayout( );
+      if ( !$scope.$$phase ) { $scope.$apply( ); }
+    };
     var onMove = function ( clientX, clientY ) {
       var rect = container.getBoundingClientRect( );
       var percent;
@@ -2794,13 +2822,26 @@ var MapController = function (
       } else {
         percent = ( ( clientX - rect.left ) / rect.width ) * 100;
       }
-      percent = Math.max( STREET_VIEW_SPLIT_MIN, Math.min( STREET_VIEW_SPLIT_MAX, percent ) );
-      $scope.streetViewSplitPercent = percent;
-      $scope.updateStreetViewSplitCSS( );
-      $scope.triggerStreetViewResize( );
-      $scope.updateViewControlsLayout( );
-      if ( !$scope.$$phase ) { $scope.$apply( ); }
+      applySplitPercent( percent );
     };
+    divider.addEventListener( "keydown", function ( e ) {
+      var step = e.shiftKey ? 5 : 2;
+      var isStacked = $scope.isStreetViewStacked( );
+      var next = $scope.streetViewSplitPercent;
+      if ( e.key === "Home" ) {
+        next = STREET_VIEW_SPLIT_MIN;
+      } else if ( e.key === "End" ) {
+        next = STREET_VIEW_SPLIT_MAX;
+      } else if ( e.key === "ArrowLeft" || ( isStacked && e.key === "ArrowUp" ) ) {
+        next = $scope.streetViewSplitPercent - step;
+      } else if ( e.key === "ArrowRight" || ( isStacked && e.key === "ArrowDown" ) ) {
+        next = $scope.streetViewSplitPercent + step;
+      } else {
+        return;
+      }
+      e.preventDefault( );
+      applySplitPercent( next );
+    } );
     divider.addEventListener( "mousedown", function ( e ) {
       dragging = true;
       divider.classList.add( "is-dragging" );
@@ -2822,8 +2863,9 @@ var MapController = function (
     }, { passive: false } );
     document.addEventListener( "touchmove", function ( e ) {
       if ( !dragging || !e.touches[0] ) { return; }
+      e.preventDefault( );
       onMove( e.touches[0].clientX, e.touches[0].clientY );
-    }, { passive: true } );
+    }, { passive: false } );
     document.addEventListener( "touchend", function ( ) {
       if ( !dragging ) { return; }
       dragging = false;
