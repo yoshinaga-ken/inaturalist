@@ -42,6 +42,28 @@ var googleMapsBoundsToObject = function ( googleMapsBounds ) {
   };
 };
 
+var STREET_VIEW_SEARCH_RADII = [50, 200, 1000, 5000];
+var STREET_VIEW_SPLIT_MIN = 20;
+var STREET_VIEW_SPLIT_MAX = 80;
+var STREET_VIEW_DEFAULT_SPLIT = 40;
+var STREET_VIEW_STACKED_MAX_WIDTH = 480;
+// Zoom level applied to the map when panning to an observation while the
+// Street View panel is open. Tune this value as needed.
+var STREET_VIEW_PAN_ZOOM = 16;
+var STREET_VIEW_PEGMAN_ICON = "<%= asset_path( 'icon-street-view-60.png' ) %>";
+// Clock-hand direction arrow in screen pixels (fixed size at all zoom levels).
+var STREET_VIEW_PEGMAN_ARROW_TIP_PX = 34;
+var STREET_VIEW_PEGMAN_ARROW_BASE_HALF_WIDTH_PX = 7;
+// Keep the direction arrow beneath map markers so it does not obscure them.
+var STREET_VIEW_PEGMAN_ARROW_Z_INDEX = 1;
+var STREET_VIEW_PEGMAN_MARKER_Z_INDEX = 2;
+// Same priority as google.maps.Marker.MAX_ZINDEX (avoid referencing before maps load).
+var HOVER_OBSERVATION_MARKER_Z_INDEX = 1000000;
+// Delay before list hover selects an observation on the map.
+var OBS_LIST_HOVER_DELAY_MS = 200;
+// Lat/lng deltas at or below this are treated as "near" the panorama position.
+var STREET_VIEW_LOCATION_NEAR_THRESHOLD = 0.0001;
+
 $( function ( ) {
   google.maps.importLibrary( "maps" ).then( function ( ) {
     return google.maps.importLibrary( "drawing" );
@@ -49,16 +71,18 @@ $( function ( ) {
     return google.maps.importLibrary( "geometry" );
   } ).then( function ( ) {
     return google.maps.importLibrary( "places" );
-  } )
-    .then( function ( ) {
-      loadMap3( );
-      initializeSearchController( );
-      initializeMapController( );
-    } )
-    .catch( function ( e ) {
+  } ).then( function ( ) {
+    loadMap3( );
+    initializeSearchController( );
+    initializeMapController( );
+    return google.maps.importLibrary( "streetView" ).catch( function ( e ) {
       // eslint-disable-next-line no-console
-      console.log( e );
+      console.log( "Street View library failed to load", e );
     } );
+  } ).catch( function ( e ) {
+    // eslint-disable-next-line no-console
+    console.log( e );
+  } );
 } );
 
 var application = angular.module( "ObservationSearch", [
@@ -1683,10 +1707,22 @@ var SearchController = function (
     delete urlParams.observationFields;
     return $.param( urlParams );
   };
+  $scope.obsListHoverTimeout = null;
+  $scope.clearObsListHoverTimeout = function ( ) {
+    if ( $scope.obsListHoverTimeout ) {
+      clearTimeout( $scope.obsListHoverTimeout );
+      $scope.obsListHoverTimeout = null;
+    }
+  };
   $scope.showInfowindow = function ( o ) {
-    $rootScope.$emit( "showInfowindow", o );
+    $scope.clearObsListHoverTimeout( );
+    $scope.obsListHoverTimeout = setTimeout( function ( ) {
+      $scope.obsListHoverTimeout = null;
+      $rootScope.$emit( "showInfowindow", o );
+    }, OBS_LIST_HOVER_DELAY_MS );
   };
   $scope.hideInfowindow = function ( ) {
+    $scope.clearObsListHoverTimeout( );
     $rootScope.$emit( "hideInfowindow" );
   };
   $scope.toggleShowViewerObservations = function ( ) {
@@ -1793,6 +1829,7 @@ var MapController = function (
     }
     $( "#map" ).taxonMap( taxonmapOptions );
     $scope.map = $( "#map" ).data( "taxonMap" );
+    $scope.map.setOptions( { streetViewControl: false } );
     $rootScope.map = $scope.map;
     $scope.map.mapTypes.set(
       iNaturalist.Map.MapTypes.LIGHT_NO_LABELS,
@@ -1927,6 +1964,34 @@ var MapController = function (
       $scope.map,
       { hideFeatured: true }
     );
+    $scope.streetViewService = google.maps.StreetViewService
+      ? new google.maps.StreetViewService( )
+      : null;
+    $scope.streetViewVisible = false;
+    $scope.streetViewSplitPercent = STREET_VIEW_DEFAULT_SPLIT;
+    $scope.streetViewPanorama = null;
+    // Overlays drawn on the map (right pane) while Street View is open: the blue
+    // road-coverage layer plus a pegman marker and directional wedge (the native
+    // map pegman from setStreetView alone is unreliable when the panorama lives
+    // in our external left-hand panel).
+    $scope.streetViewCoverageLayer = null;
+    $scope.streetViewPositionMarker = null;
+    $scope.streetViewDirectionArrow = null;
+    $scope.streetViewPegmanListeners = [];
+    $scope.streetViewObservationLatLng = null;
+    $scope.streetViewMapDeltaText = null;
+    $scope.streetViewDistanceText = null;
+    $scope.streetViewDirectionDeg = 0;
+    $scope.mapDirectionDeg = 0;
+    $scope.streetViewLocationDeltaNear = false;
+    $scope.streetViewStacked = false;
+    $scope.listSelectedObservation = null;
+    $scope.streetViewLoadGeneration = 0;
+    $scope.hoverObservationMarker = null;
+    $scope.updateStreetViewSplitCSS( );
+    $scope.setupStreetViewToggleControl( );
+    $scope.setupStreetViewDivider( );
+    $scope.setupStreetViewLayoutListener( );
   };
   $scope.updateParamsForCurrentRect = function ( ) {
     var bounds = $scope.$parent.mapBounds;
@@ -2161,6 +2226,7 @@ var MapController = function (
       $scope.snippetInfoWindow.close( );
     }
     $scope.snippetInfoWindowObservation = o;
+    $scope.setListSelectedObservation( o );
     $scope.snippetInfoWindow = $scope.snippetInfoWindow
       || $scope.map.getInfoWindow( { disableAutoPan: true } );
     if ( !o.location ) {
@@ -2177,17 +2243,656 @@ var MapController = function (
       iwOpts.pixelOffset = new google.maps.Size( 0, 0 );
     }
     $scope.infoWindowCallback( $scope.map, $scope.snippetInfoWindow, latLng, o, iwOpts );
+    $scope.showHoverObservationMarker( o, latLng );
   } );
   $rootScope.$on( "hideInfowindow", function ( ) {
     $scope.snippetInfoWindowObservation = null;
     if ( $scope.snippetInfoWindow ) {
       $scope.snippetInfoWindow.close( );
     }
+    $scope.hideHoverObservationMarker( );
   } );
   $scope.infoWindowCallbackStartTime = null;
+  $scope.setListSelectedObservation = function ( observation ) {
+    if ( !observation || observation.id == null ) { return; }
+    var observations = $scope.$parent.observations;
+    if ( observations && observations.length ) {
+      var match = _.find( observations, function ( o ) {
+        return o.id == observation.id;
+      } );
+      if ( match ) {
+        $scope.listSelectedObservation = match;
+        return;
+      }
+    }
+    $scope.listSelectedObservation = observation;
+  };
+  $scope.scrollListToSelectedObservation = function ( ) {
+    if ( !$scope.listSelectedObservation || $scope.listSelectedObservation.id == null ) { return; }
+    var obsId = $scope.listSelectedObservation.id;
+    setTimeout( function ( ) {
+      var item = document.getElementById( "obs-list-item-" + obsId );
+      if ( item ) {
+        item.scrollIntoView( { block: "nearest", behavior: "smooth" } );
+      }
+    }, 0 );
+  };
+  $scope.isStreetViewStacked = function ( ) {
+    if ( window.matchMedia ) {
+      if ( window.matchMedia( "(orientation: portrait)" ).matches ) {
+        return true;
+      }
+      if ( window.matchMedia( "(max-width: " + STREET_VIEW_STACKED_MAX_WIDTH + "px)" ).matches ) {
+        return true;
+      }
+      return false;
+    }
+    return window.innerHeight > window.innerWidth;
+  };
+  $scope.syncStreetViewLayoutMode = function ( ) {
+    var stacked = $scope.isStreetViewStacked( );
+    if ( $scope.streetViewStacked === stacked ) { return; }
+    $scope.streetViewStacked = stacked;
+    setTimeout( function ( ) {
+      $scope.triggerStreetViewResize( );
+      $scope.updateViewControlsLayout( );
+      if ( !$scope.$$phase ) { $scope.$apply( ); }
+    }, 0 );
+  };
+  $scope.setupStreetViewLayoutListener = function ( ) {
+    if ( $scope._streetViewLayoutListener ) { return; }
+    $scope.streetViewStacked = $scope.isStreetViewStacked( );
+    $scope._streetViewLayoutListener = function ( ) {
+      $scope.syncStreetViewLayoutMode( );
+    };
+    window.addEventListener( "resize", $scope._streetViewLayoutListener );
+    window.addEventListener( "orientationchange", $scope._streetViewLayoutListener );
+    if ( window.matchMedia ) {
+      $scope._addStreetViewLayoutMediaListener = function ( query ) {
+        var mq = window.matchMedia( query );
+        if ( mq.addEventListener ) {
+          mq.addEventListener( "change", $scope._streetViewLayoutListener );
+        } else if ( mq.addListener ) {
+          mq.addListener( $scope._streetViewLayoutListener );
+        }
+      };
+      $scope._addStreetViewLayoutMediaListener( "(orientation: portrait)" );
+      $scope._addStreetViewLayoutMediaListener(
+        "(max-width: " + STREET_VIEW_STACKED_MAX_WIDTH + "px)"
+      );
+    }
+  };
+  $scope.updateStreetViewSplitCSS = function ( ) {
+    var container = document.getElementById( "obs-container" );
+    if ( !container ) { return; }
+    container.style.setProperty( "--sv-split", $scope.streetViewSplitPercent + "%" );
+  };
+  // Position the top toolbar (#view-controls) so it stays over the visible map
+  // area. When the Street View panel is open the map is pushed to the right, so
+  // shift the toolbar to the map's left edge. Computed from live rects to stay
+  // correct regardless of the centered container offset or the split ratio.
+  $scope.updateViewControlsLayout = function ( ) {
+    var vc = document.getElementById( "view-controls" );
+    if ( !vc ) { return; }
+    if ( !$scope.streetViewVisible ) {
+      vc.style.left = "";
+      return;
+    }
+    var col = vc.offsetParent;
+    var mapEl = document.getElementById( "map" );
+    if ( !col || !mapEl ) { return; }
+    var mapRect = mapEl.getBoundingClientRect( );
+    var colRect = col.getBoundingClientRect( );
+    vc.style.left = Math.round( mapRect.left - colRect.left + 15 ) + "px";
+  };
+  // Pan once so latLng sits at the horizontal center of the map area not covered by #obs.
+  // Uses spherical offset (not OverlayView pixels) so the first pan is correct even
+  // before the projection overlay has drawn.
+  $scope.panMapToLatLngAccountingForObsList = function ( latLng ) {
+    if ( !$scope.map || !latLng ) { return; }
+    var panOnce = function ( ) {
+      if ( !$scope.streetViewVisible || $scope.fullscreen ) {
+        $scope.map.panTo( latLng );
+        return;
+      }
+      var mapDiv = $scope.map.getDiv( );
+      var obsEl = document.getElementById( "obs" );
+      if ( !mapDiv || !obsEl || !google.maps.geometry ) {
+        $scope.map.panTo( latLng );
+        return;
+      }
+      var mapRect = mapDiv.getBoundingClientRect( );
+      var obsRect = obsEl.getBoundingClientRect( );
+      var overlapLeft = Math.max( mapRect.left, obsRect.left );
+      var overlapRight = Math.min( mapRect.right, obsRect.right );
+      var overlapWidth = Math.max( 0, overlapRight - overlapLeft );
+      if ( overlapWidth <= 0 ) {
+        $scope.map.panTo( latLng );
+        return;
+      }
+      var zoom = $scope.map.getZoom( );
+      var lat = latLng.lat( );
+      var metersPerPixel = 156543.03392 * Math.cos( lat * Math.PI / 180 ) / Math.pow( 2, zoom );
+      var offsetMeters = ( overlapWidth / 2 ) * metersPerPixel;
+      var isRtl = $( "html[dir='rtl']" ).length > 0;
+      // Place the map center east of the observation so the marker sits left of center.
+      var newCenter = google.maps.geometry.spherical.computeOffset(
+        latLng,
+        offsetMeters,
+        isRtl ? 270 : 90
+      );
+      $scope.map.panTo( newCenter );
+    };
+    if ( $scope.map.getZoom( ) < STREET_VIEW_PAN_ZOOM ) {
+      $scope.map.setZoom( STREET_VIEW_PAN_ZOOM );
+      google.maps.event.addListenerOnce( $scope.map, "idle", panOnce );
+    } else {
+      panOnce( );
+    }
+  };
+  $scope.triggerStreetViewResize = function ( ) {
+    if ( $scope.map ) {
+      google.maps.event.trigger( $scope.map, "resize" );
+    }
+    if ( $scope.streetViewPanorama ) {
+      google.maps.event.trigger( $scope.streetViewPanorama, "resize" );
+    }
+  };
+  $scope.getStreetViewPanoramaWithRadius = function ( location, radius ) {
+    return new Promise( function ( resolve ) {
+      $scope.streetViewService.getPanorama( { location: location, radius: radius }, function ( data, status ) {
+        if ( status === google.maps.StreetViewStatus.OK ) {
+          resolve( data );
+          return;
+        }
+        resolve( null );
+      } );
+    } );
+  };
+  $scope.getStreetViewPanoramaWithFallback = function ( location ) {
+    var attempt = function ( index ) {
+      if ( index >= STREET_VIEW_SEARCH_RADII.length ) {
+        return Promise.resolve( null );
+      }
+      return $scope.getStreetViewPanoramaWithRadius( location, STREET_VIEW_SEARCH_RADII[index] )
+        .then( function ( data ) {
+          if ( data ) { return data; }
+          return attempt( index + 1 );
+        } );
+    };
+    return attempt( 0 );
+  };
+  // Bearing from a Street View camera position toward an observation (degrees, 0 = north).
+  $scope.streetViewHeadingToward = function ( from, to ) {
+    if ( !from || !to || !google.maps.geometry ) { return null; }
+    var heading = google.maps.geometry.spherical.computeHeading( from, to );
+    if ( !_.isNumber( heading ) || _.isNaN( heading ) ) { return null; }
+    return heading;
+  };
+  // Delta text in map XY order (X=longitude, Y=latitude).
+  // lng+: → / lng-: ←, lat+: ↑ / lat-: ↓
+  $scope.formatStreetViewLngDeltaAsX = function ( dLng ) {
+    if ( !_.isNumber( dLng ) || _.isNaN( dLng ) ) { return "→0"; }
+    var rounded = Math.round( dLng * 10000 ) / 10000;
+    var trimmed = Math.abs( rounded ).toFixed( 4 ).replace( /\.?0+$/, "" );
+    if ( rounded === 0 ) { return "→0"; }
+    return ( rounded > 0 ? "→" : "←" ) + trimmed;
+  };
+  $scope.formatStreetViewLatDeltaAsY = function ( dLat ) {
+    if ( !_.isNumber( dLat ) || _.isNaN( dLat ) ) { return "↑0"; }
+    var rounded = Math.round( dLat * 10000 ) / 10000;
+    var trimmed = Math.abs( rounded ).toFixed( 4 ).replace( /\.?0+$/, "" );
+    if ( rounded === 0 ) { return "↑0"; }
+    return ( rounded > 0 ? "↑" : "↓" ) + trimmed;
+  };
+  $scope.computeLatLngDistanceMeters = function ( from, to ) {
+    if ( !from || !to ) { return null; }
+    if ( google.maps.geometry && google.maps.geometry.spherical ) {
+      var distance = google.maps.geometry.spherical.computeDistanceBetween( from, to );
+      if ( _.isNumber( distance ) && !_.isNaN( distance ) ) { return distance; }
+    }
+    return null;
+  };
+  $scope.formatStreetViewDistanceMeters = function ( meters ) {
+    if ( !_.isNumber( meters ) || _.isNaN( meters ) || meters < 0 ) { return "—"; }
+    if ( meters < 1 ) { return ( Math.round( meters * 10 ) / 10 ) + "m"; }
+    if ( meters < 1000 ) { return Math.round( meters ) + "m"; }
+    return ( Math.round( meters / 100 ) / 10 ).toFixed( 1 ) + "km";
+  };
+  $scope.computeMarkerDirectionInViewerFrame = function ( pano, obs, pov ) {
+    var headingRad = ( ( Number( pov && pov.heading ) || 0 ) * Math.PI ) / 180;
+    var pitchRad = ( ( Number( pov && pov.pitch ) || 0 ) * Math.PI ) / 180;
+    var earthRadius = 6378137;
+    var lat0Rad = ( pano.lat( ) * Math.PI ) / 180;
+    var north = ( ( ( obs.lat( ) - pano.lat( ) ) * Math.PI ) / 180 ) * earthRadius;
+    var east = ( ( ( obs.lng( ) - pano.lng( ) ) * Math.PI ) / 180 ) * earthRadius * Math.cos( lat0Rad );
+    var distance = Math.hypot( north, east );
+    if ( distance < 0.5 ) {
+      return { forward: 1, right: 0, up: 0 };
+    }
+    var dNorth = north / distance;
+    var dEast = east / distance;
+    var forwardEast = Math.sin( headingRad ) * Math.cos( pitchRad );
+    var forwardNorth = Math.cos( headingRad ) * Math.cos( pitchRad );
+    var forwardUp = Math.sin( pitchRad );
+    var rightEast = Math.cos( headingRad );
+    var rightNorth = -Math.sin( headingRad );
+    var upEast = -Math.sin( headingRad ) * Math.sin( pitchRad );
+    var upNorth = -Math.cos( headingRad ) * Math.sin( pitchRad );
+    var upUp = Math.cos( pitchRad );
+    return {
+      forward: dEast * forwardEast + dNorth * forwardNorth + forwardUp * 0,
+      right: dEast * rightEast + dNorth * rightNorth,
+      up: dEast * upEast + dNorth * upNorth + upUp * 0
+    };
+  };
+  $scope.computeStreetViewDirectionDegrees = function ( pano, obs, pov ) {
+    var frame = $scope.computeMarkerDirectionInViewerFrame( pano, obs, pov );
+    var indicatorX = frame.right;
+    var indicatorY = frame.forward + frame.up;
+    var magnitude = Math.hypot( indicatorX, indicatorY );
+    if ( magnitude < 0.000001 ) { return 0; }
+    return ( Math.atan2( indicatorX, indicatorY ) * 180 ) / Math.PI;
+  };
+  $scope.computeMapDirectionDegrees = function ( pano, obs ) {
+    var bearing = $scope.streetViewHeadingToward( pano, obs );
+    if ( !_.isNumber( bearing ) || _.isNaN( bearing ) ) { return 0; }
+    var mapHeading = 0;
+    if ( $scope.map && _.isFunction( $scope.map.getHeading ) ) {
+      mapHeading = Number( $scope.map.getHeading( ) ) || 0;
+    }
+    var deg = bearing - mapHeading;
+    while ( deg <= -180 ) { deg += 360; }
+    while ( deg > 180 ) { deg -= 360; }
+    return deg;
+  };
+  $scope.updateStreetViewLocationDelta = function ( ) {
+    var obs = $scope.streetViewObservationLatLng;
+    var pano = $scope.streetViewPanorama && $scope.streetViewPanorama.getPosition( );
+    if ( !obs || !pano || !$scope.streetViewVisible ) {
+      $scope.streetViewMapDeltaText = null;
+      $scope.streetViewDistanceText = null;
+      $scope.streetViewDirectionDeg = 0;
+      $scope.mapDirectionDeg = 0;
+      $scope.streetViewLocationDeltaNear = false;
+      return;
+    }
+    var dLat = obs.lat( ) - pano.lat( );
+    var dLng = obs.lng( ) - pano.lng( );
+    var pov = $scope.streetViewPanorama.getPov( ) || { heading: 0, pitch: 0 };
+    var distanceMeters = $scope.computeLatLngDistanceMeters( pano, obs );
+    $scope.streetViewLocationDeltaNear = Math.abs( dLat ) <= STREET_VIEW_LOCATION_NEAR_THRESHOLD
+      && Math.abs( dLng ) <= STREET_VIEW_LOCATION_NEAR_THRESHOLD;
+    $scope.streetViewMapDeltaText = "("
+      + $scope.formatStreetViewLngDeltaAsX( dLng ) + ", "
+      + $scope.formatStreetViewLatDeltaAsY( dLat ) + ")";
+    $scope.streetViewDistanceText = $scope.formatStreetViewDistanceMeters( distanceMeters );
+    $scope.streetViewDirectionDeg = $scope.streetViewLocationDeltaNear
+      ? 0
+      : $scope.computeStreetViewDirectionDegrees( pano, obs, pov );
+    $scope.mapDirectionDeg = $scope.streetViewLocationDeltaNear
+      ? 0
+      : $scope.computeMapDirectionDegrees( pano, obs );
+  };
+  // Build an observation-shaped object for iNaturalist.Map.createObservationIcon
+  // from the lighter search-result payload used in the list.
+  $scope.observationForMapIcon = function ( o ) {
+    var obs = {
+      quality_grade: o.quality_grade,
+      coordinates_obscured: o.coordinates_obscured || o.obscured || o.geoprivacy === "obscured",
+      iconic_taxon_name: o.iconic_taxon_name,
+      taxon: o.taxon
+    };
+    if ( !obs.iconic_taxon_name && o.taxon && o.taxon.iconic_taxon_id && window.ICONIC_TAXA ) {
+      var iconicTaxon = window.ICONIC_TAXA[o.taxon.iconic_taxon_id];
+      if ( iconicTaxon ) { obs.iconic_taxon_name = iconicTaxon.name; }
+    }
+    return obs;
+  };
+  // Pin the hovered observation on the map with the same iconic marker icon used
+  // elsewhere in iNaturalist (addObservation / createObservationIcon).
+  $scope.showHoverObservationMarker = function ( o, latLng ) {
+    if ( !$scope.map || !latLng ) { return; }
+    if ( !$scope.hoverObservationMarker ) {
+      $scope.hoverObservationMarker = new google.maps.Marker( {
+        clickable: false,
+        zIndex: HOVER_OBSERVATION_MARKER_Z_INDEX
+      } );
+    }
+    $scope.hoverObservationMarker.setZIndex( HOVER_OBSERVATION_MARKER_Z_INDEX );
+    $scope.hoverObservationMarker.setIcon(
+      iNaturalist.Map.createObservationIcon( { observation: $scope.observationForMapIcon( o ) } )
+    );
+    $scope.hoverObservationMarker.setPosition( latLng );
+    $scope.hoverObservationMarker.setMap( $scope.map );
+  };
+  $scope.hideHoverObservationMarker = function ( ) {
+    if ( $scope.hoverObservationMarker ) {
+      $scope.hoverObservationMarker.setMap( null );
+    }
+  };
+  $scope.clearStreetViewPegmanListeners = function ( ) {
+    _.each( $scope.streetViewPegmanListeners, function ( listener ) {
+      google.maps.event.removeListener( listener );
+    } );
+    $scope.streetViewPegmanListeners = [];
+  };
+  // Fixed-pixel clock-hand triangle anchored at the pegman position.
+  $scope.streetViewPegmanArrowIcon = function ( heading ) {
+    var w = STREET_VIEW_PEGMAN_ARROW_BASE_HALF_WIDTH_PX;
+    var tip = STREET_VIEW_PEGMAN_ARROW_TIP_PX;
+    return {
+      path: "M 0,-" + tip + " L " + w + ",0 L " + ( -w ) + ",0 Z",
+      fillColor: "#3F3F3F",
+      fillOpacity: 1,
+      strokeColor: "#F0F0F0",
+      strokeWeight: 2,
+      scale: 1,
+      rotation: heading,
+      anchor: new google.maps.Point( 0, 0 )
+    };
+  };
+  // Pegman icon plus a clock-hand direction arrow on the map, kept in sync with
+  // the external Street View panel via position_changed / pov_changed.
+  $scope.updateStreetViewPegmanOverlays = function ( ) {
+    if ( !$scope.map || !$scope.streetViewPanorama || !$scope.streetViewVisible ) { return; }
+    var position = $scope.streetViewPanorama.getPosition( );
+    if ( !position ) { return; }
+    var pov = $scope.streetViewPanorama.getPov( ) || { heading: 0 };
+    var heading = pov.heading || 0;
+    if ( !$scope.streetViewPositionMarker ) {
+      $scope.streetViewPositionMarker = new google.maps.Marker( {
+        clickable: false,
+        zIndex: STREET_VIEW_PEGMAN_MARKER_Z_INDEX,
+        icon: {
+          url: STREET_VIEW_PEGMAN_ICON,
+          scaledSize: new google.maps.Size( 32, 32 ),
+          anchor: new google.maps.Point( 16, 32 )
+        }
+      } );
+    }
+    $scope.streetViewPositionMarker.setPosition( position );
+    $scope.streetViewPositionMarker.setZIndex( STREET_VIEW_PEGMAN_MARKER_Z_INDEX );
+    $scope.streetViewPositionMarker.setMap( $scope.map );
+    if ( !$scope.streetViewDirectionArrow ) {
+      $scope.streetViewDirectionArrow = new google.maps.Marker( {
+        clickable: false,
+        zIndex: STREET_VIEW_PEGMAN_ARROW_Z_INDEX
+      } );
+    }
+    $scope.streetViewDirectionArrow.setPosition( position );
+    $scope.streetViewDirectionArrow.setIcon( $scope.streetViewPegmanArrowIcon( heading ) );
+    $scope.streetViewDirectionArrow.setZIndex( STREET_VIEW_PEGMAN_ARROW_Z_INDEX );
+    $scope.streetViewDirectionArrow.setMap( $scope.map );
+  };
+  $scope.bindStreetViewPegmanListeners = function ( ) {
+    $scope.clearStreetViewPegmanListeners( );
+    if ( !$scope.streetViewPanorama ) { return; }
+    $scope.streetViewPegmanListeners.push(
+      google.maps.event.addListener( $scope.streetViewPanorama, "position_changed", function ( ) {
+        $scope.updateStreetViewPegmanOverlays( );
+        $scope.updateStreetViewLocationDelta( );
+        if ( !$scope.$$phase ) { $scope.$apply( ); }
+      } ),
+      google.maps.event.addListener( $scope.streetViewPanorama, "pov_changed", function ( ) {
+        $scope.updateStreetViewPegmanOverlays( );
+        $scope.updateStreetViewLocationDelta( );
+        if ( !$scope.$$phase ) { $scope.$apply( ); }
+      } )
+    );
+  };
+  // Draw the blue road-coverage layer on the map while Street View is open.
+  $scope.showStreetViewMapOverlays = function ( ) {
+    if ( !$scope.map ) { return; }
+    if ( !$scope.streetViewCoverageLayer ) {
+      $scope.streetViewCoverageLayer = new google.maps.StreetViewCoverageLayer( );
+    }
+    $scope.streetViewCoverageLayer.setMap( $scope.map );
+    $scope.updateStreetViewPegmanOverlays( );
+  };
+  $scope.hideStreetViewMapOverlays = function ( ) {
+    if ( $scope.streetViewCoverageLayer ) {
+      $scope.streetViewCoverageLayer.setMap( null );
+    }
+    if ( $scope.streetViewPositionMarker ) {
+      $scope.streetViewPositionMarker.setMap( null );
+    }
+    if ( $scope.streetViewDirectionArrow ) {
+      $scope.streetViewDirectionArrow.setMap( null );
+    }
+  };
+  $scope.clearStreetViewPanoramaState = function ( ) {
+    if ( $scope.map ) { $scope.map.setStreetView( null ); }
+    $scope.clearStreetViewPegmanListeners( );
+    $scope.hideStreetViewMapOverlays( );
+    $scope.streetViewPanorama = null;
+    $scope.streetViewMapDeltaText = null;
+    $scope.streetViewDistanceText = null;
+    $scope.streetViewDirectionDeg = 0;
+    $scope.mapDirectionDeg = 0;
+    $scope.streetViewLocationDeltaNear = false;
+  };
+  $scope.mountOrUpdateStreetViewPanorama = function ( position, lookAtLatLng ) {
+    if ( !$scope.streetViewVisible ) { return; }
+    var container = document.getElementById( "observations-street-view" );
+    if ( !container || !position ) { return; }
+    if ( $scope.streetViewPanorama ) {
+      $scope.clearStreetViewPegmanListeners( );
+      $scope.map.setStreetView( null );
+      $scope.streetViewPanorama = null;
+    }
+    container.innerHTML = "";
+    var heading = $scope.streetViewHeadingToward( position, lookAtLatLng ) || 165;
+    $scope.streetViewPanorama = new google.maps.StreetViewPanorama( container, {
+      position: position,
+      pov: { heading: heading, pitch: 0 },
+      zoom: 1,
+      addressControl: true,
+      linksControl: true
+    } );
+    $scope.map.setStreetView( $scope.streetViewPanorama );
+    $scope.showStreetViewMapOverlays( );
+    $scope.bindStreetViewPegmanListeners( );
+    $scope.updateStreetViewLocationDelta( );
+    setTimeout( function ( ) {
+      $scope.triggerStreetViewResize( );
+    }, 0 );
+  };
+  $scope.loadStreetViewAt = function ( latLng, lookAtLatLng ) {
+    if ( !latLng || !$scope.streetViewService ) { return; }
+    $scope.streetViewLoadGeneration += 1;
+    var loadGeneration = $scope.streetViewLoadGeneration;
+    $scope.streetViewObservationLatLng = lookAtLatLng || null;
+    $scope.getStreetViewPanoramaWithFallback( latLng ).then( function ( data ) {
+      if ( loadGeneration !== $scope.streetViewLoadGeneration ) { return; }
+      if ( !$scope.streetViewVisible ) { return; }
+      if ( !data || !data.location || !data.location.latLng ) {
+        $scope.clearStreetViewPanoramaState( );
+        if ( !$scope.$$phase ) { $scope.$apply( ); }
+        return;
+      }
+      $scope.mountOrUpdateStreetViewPanorama( data.location.latLng, lookAtLatLng );
+      if ( !$scope.$$phase ) { $scope.$apply( ); }
+    } );
+  };
+  $scope.showStreetViewNear = function ( latLng ) {
+    // Street View visibility (On/Off) is controlled only by the toggle button.
+    // When the panel is already open, update it to the given location and pan
+    // the map to that point; when it is closed, do nothing (do not auto-open).
+    if ( !latLng || !$scope.map || !$scope.streetViewVisible ) { return; }
+    // Center on the observation in the map area left of #obs, not under the list.
+    $scope.panMapToLatLngAccountingForObsList( latLng );
+    // lookAtLatLng is the observation; the nearest panorama may be offset.
+    $scope.loadStreetViewAt( latLng, latLng );
+  };
+  $scope.toggleStreetView = function ( ) {
+    if ( $scope.streetViewVisible ) {
+      $scope.streetViewVisible = false;
+      $scope.streetViewLoadGeneration += 1;
+      if ( $scope.map ) { $scope.map.setStreetView( null ); }
+      $scope.clearStreetViewPegmanListeners( );
+      $scope.hideStreetViewMapOverlays( );
+      $scope.streetViewObservationLatLng = null;
+      $scope.streetViewMapDeltaText = null;
+      $scope.streetViewDistanceText = null;
+      $scope.streetViewDirectionDeg = 0;
+      $scope.mapDirectionDeg = 0;
+      $scope.streetViewLocationDeltaNear = false;
+      if ( $scope.streetViewToggleControl ) {
+        $scope.streetViewToggleControl.classList.remove( "is-active" );
+        $scope.streetViewToggleControl.setAttribute( "aria-pressed", "false" );
+      }
+      setTimeout( function ( ) {
+        $scope.triggerStreetViewResize( );
+        $scope.updateViewControlsLayout( );
+      }, 0 );
+      return;
+    }
+    $scope.streetViewVisible = true;
+    if ( $scope.streetViewToggleControl ) {
+      $scope.streetViewToggleControl.classList.add( "is-active" );
+      $scope.streetViewToggleControl.setAttribute( "aria-pressed", "true" );
+    }
+    $scope.streetViewStacked = $scope.isStreetViewStacked( );
+    $scope.updateStreetViewSplitCSS( );
+    setTimeout( function ( ) {
+      $scope.triggerStreetViewResize( );
+      $scope.updateViewControlsLayout( );
+      if ( $scope.streetViewPanorama && $scope.map ) {
+        // re-bind the existing panorama and redraw map overlays
+        $scope.map.setStreetView( $scope.streetViewPanorama );
+        $scope.showStreetViewMapOverlays( );
+        $scope.bindStreetViewPegmanListeners( );
+      } else if ( $scope.map ) {
+        $scope.loadStreetViewAt( $scope.map.getCenter( ) );
+      }
+    }, 0 );
+  };
+  $scope.setupStreetViewToggleControl = function ( ) {
+    if ( !$scope.map || $scope.streetViewToggleControl ) { return; }
+    var controlDiv = document.createElement( "div" );
+    controlDiv.className = "street-view-toggle-control-wrap";
+    // Google Maps control containers can override external CSS spacing.
+    // Use inline styles here so position tweaks reliably apply.
+    controlDiv.style.marginTop = "10px";
+    controlDiv.style.marginRight = "8px";
+    controlDiv.style.marginBottom = "7px";
+    controlDiv.style.marginLeft = "10px";
+    var button = document.createElement( "button" );
+    button.type = "button";
+    button.className = "street-view-toggle-control";
+    button.style.transform = "translateY(6px)";
+    button.setAttribute( "aria-label", "Street View" );
+    button.setAttribute( "aria-pressed", "false" );
+    button.title = "Street View";
+    var img = document.createElement( "img" );
+    img.src = STREET_VIEW_PEGMAN_ICON;
+    img.alt = "";
+    button.appendChild( img );
+    button.addEventListener( "click", function ( ) {
+      $scope.toggleStreetView( );
+      if ( !$scope.$$phase ) { $scope.$apply( ); }
+    } );
+    controlDiv.appendChild( button );
+    $scope.streetViewToggleControl = button;
+    var position = google.maps.ControlPosition.RIGHT_BOTTOM;
+    if ( $( "html[dir='rtl']" ).length > 0 ) {
+      position = google.maps.ControlPosition.LEFT_BOTTOM;
+    }
+    $scope.map.controls[position].push( controlDiv );
+  };
+  $scope.setupStreetViewDivider = function ( ) {
+    var divider = document.getElementById( "street-view-divider" );
+    var container = document.getElementById( "obs-container" );
+    if ( !divider || !container ) { return; }
+    var dragging = false;
+    var applySplitPercent = function ( percent ) {
+      var clamped = Math.max( STREET_VIEW_SPLIT_MIN, Math.min( STREET_VIEW_SPLIT_MAX, percent ) );
+      $scope.streetViewSplitPercent = clamped;
+      $scope.updateStreetViewSplitCSS( );
+      $scope.triggerStreetViewResize( );
+      $scope.updateViewControlsLayout( );
+      if ( !$scope.$$phase ) { $scope.$apply( ); }
+    };
+    var onMove = function ( clientX, clientY ) {
+      var rect = container.getBoundingClientRect( );
+      var percent;
+      if ( $scope.isStreetViewStacked( ) ) {
+        percent = ( ( clientY - rect.top ) / rect.height ) * 100;
+      } else {
+        percent = ( ( clientX - rect.left ) / rect.width ) * 100;
+      }
+      applySplitPercent( percent );
+    };
+    divider.addEventListener( "keydown", function ( e ) {
+      var step = e.shiftKey ? 5 : 2;
+      var isStacked = $scope.isStreetViewStacked( );
+      var next = $scope.streetViewSplitPercent;
+      if ( e.key === "Home" ) {
+        next = STREET_VIEW_SPLIT_MIN;
+      } else if ( e.key === "End" ) {
+        next = STREET_VIEW_SPLIT_MAX;
+      } else if ( e.key === "ArrowLeft" || ( isStacked && e.key === "ArrowUp" ) ) {
+        next = $scope.streetViewSplitPercent - step;
+      } else if ( e.key === "ArrowRight" || ( isStacked && e.key === "ArrowDown" ) ) {
+        next = $scope.streetViewSplitPercent + step;
+      } else {
+        return;
+      }
+      e.preventDefault( );
+      applySplitPercent( next );
+    } );
+    divider.addEventListener( "mousedown", function ( e ) {
+      dragging = true;
+      divider.classList.add( "is-dragging" );
+      e.preventDefault( );
+    } );
+    document.addEventListener( "mousemove", function ( e ) {
+      if ( !dragging ) { return; }
+      onMove( e.clientX, e.clientY );
+    } );
+    document.addEventListener( "mouseup", function ( ) {
+      if ( !dragging ) { return; }
+      dragging = false;
+      divider.classList.remove( "is-dragging" );
+    } );
+    divider.addEventListener( "touchstart", function ( e ) {
+      dragging = true;
+      divider.classList.add( "is-dragging" );
+      e.preventDefault( );
+    }, { passive: false } );
+    document.addEventListener( "touchmove", function ( e ) {
+      if ( !dragging || !e.touches[0] ) { return; }
+      e.preventDefault( );
+      onMove( e.touches[0].clientX, e.touches[0].clientY );
+    }, { passive: false } );
+    document.addEventListener( "touchend", function ( ) {
+      if ( !dragging ) { return; }
+      dragging = false;
+      divider.classList.remove( "is-dragging" );
+    } );
+    // The toolbar left offset is computed from live element rects, so recompute
+    // it on window resize while Street View is open to keep it aligned with the
+    // map panel edge.
+    window.addEventListener( "resize", function ( ) {
+      if ( $scope.streetViewVisible ) {
+        $scope.updateViewControlsLayout( );
+      }
+    } );
+  };
   // callback method when an observation is clicked on the map
   // fetch the observation details, and render the snippet template
   $scope.infoWindowCallback = function ( map, iw, latLng, observation, options ) {
+    // Update Street View to this observation. Visibility (On/Off) is still
+    // controlled only by the toggle button: showStreetViewNear updates the
+    // panorama only while the panel is already open, and never auto-opens it.
+    $scope.setListSelectedObservation( observation );
+    if ( !$scope.$$phase ) { $scope.$apply( ); }
+    // Marker clicks use a fresh info window; list hover reuses snippetInfoWindow.
+    if ( iw !== $scope.snippetInfoWindow ) {
+      $scope.scrollListToSelectedObservation( );
+    }
+    $scope.showStreetViewNear( latLng );
     map.infoWindowSetContent( iw, latLng, "<div class='infowindow loading'>"
       + I18n.t( "loading" ) + "</div>", options );
     var time = new Date( ).getTime( );

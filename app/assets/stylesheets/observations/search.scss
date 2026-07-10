@@ -43,6 +43,12 @@ body.responsive {
   position: absolute;
   z-index: 2;
   margin-top: 15px;
+  // Keep the toolbar (map/grid/list, places, redo-search) on a single row
+  // across the top of the map instead of wrapping inside the narrow Bootstrap
+  // column. The left offset is managed in JS (updateViewControlsLayout) so it
+  // shifts into the map area when the Street View panel is open.
+  width: max-content;
+  max-width: none;
 }
 #layer-control li {
   padding: 0 10px;
@@ -313,10 +319,201 @@ inat-taxon.split-taxon .icon {display: none;}
   top: 0;
   inset-inline-start: 0;
 }
+#observations-street-view-panel {
+  display: none;
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+  height: 100%;
+  width: var(--sv-split, 50%);
+  background-color: #e3eaf6;
+  z-index: 1;
+}
+#observations-street-view {
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+  width: 100%;
+  height: 100%;
+}
+// Street View / Map delta badges (bottom center).
+.street-view-location-delta,
+.map-location-delta {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 8px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.65);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-family: Roboto, Arial, sans-serif;
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.map-location-delta {
+  z-index: 5;
+}
+// Center the map badge in the visible map pane (right side) while split view is active.
+#obs-container.street-view-enabled:not(.street-view-stacked) .map-location-delta {
+  left: calc(var(--sv-split, 40%) + (100% - var(--sv-split, 40%)) / 2);
+}
+.street-view-location-delta.is-near,
+.map-location-delta.is-near {
+  background: rgba(34, 120, 60, 0.92);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.street-view-location-delta-text,
+.map-location-delta-text {
+  margin-inline-start: 2px;
+}
+.street-view-location-prefix {
+  margin-inline-end: 4px;
+}
+.street-view-direction-dial {
+  position: relative;
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 50%;
+  margin-inline-end: 6px;
+  flex-shrink: 0;
+}
+.street-view-direction-dial-hand {
+  position: absolute;
+  left: calc(50% - 1px);
+  top: calc(50% - 7px);
+  width: 2px;
+  height: 7px;
+  background: #fff;
+  border-radius: 1px;
+  transform-origin: 50% 100%;
+}
+.street-view-direction-dial-hand::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 5px solid #fff;
+}
+#street-view-divider {
+  display: none;
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: 6px;
+  inset-inline-start: var(--sv-split, 50%);
+  margin-inline-start: -3px;
+  cursor: col-resize;
+  z-index: 3;
+  background: rgba(0, 0, 0, 0.08);
+  touch-action: none;
+}
+#street-view-divider:hover,
+#street-view-divider.is-dragging {
+  background: rgba(0, 0, 0, 0.18);
+}
+#obs-container.street-view-enabled {
+  --sv-split: 40%;
+}
+#obs-container.street-view-enabled #observations-street-view-panel,
+#obs-container.street-view-enabled #street-view-divider {
+  display: block;
+}
+#obs-container.street-view-enabled #map {
+  inset-inline-start: var(--sv-split, 50%);
+  width: calc(100% - var(--sv-split, 50%));
+}
+// When Street View covers the left side, shift the map controls (zoom,
+// locate, fullscreen) and the legend control into the visible map area so
+// they are not hidden behind the Street View panel.
+#obs-container.street-view-enabled:not(.fullscreen-enabled) #map-controls,
+#obs-container.street-view-enabled:not(.fullscreen-enabled) #map-legend-control {
+  inset-inline-start: calc(var(--sv-split, 50%) + 15px);
+  z-index: 2;
+}
+// Portrait / tall viewport: stack Street View above the map (same --sv-split ratio).
+#obs-container.street-view-enabled.street-view-stacked #observations-street-view-panel {
+  width: 100%;
+  height: 50%;
+  inset-inline-start: 0;
+}
+#obs-container.street-view-enabled.street-view-stacked #map {
+  inset-inline-start: 0;
+  width: 100%;
+  top: 50%;
+  height: 50%;
+}
+#obs-container.street-view-enabled.street-view-stacked #street-view-divider {
+  width: 100%;
+  height: 6px;
+  inset-inline-start: 0;
+  top: 50%;
+  margin-inline-start: 0;
+  margin-top: -3px;
+  cursor: row-resize;
+}
+#obs-container.street-view-enabled.street-view-stacked:not(.fullscreen-enabled) #map-controls,
+#obs-container.street-view-enabled.street-view-stacked:not(.fullscreen-enabled) #map-legend-control {
+  inset-inline-start: 15px;
+}
+// Keep the observation list inside the map pane (below Street View), pinned to
+// the map's right edge — same inset as the horizontal split layout.
+#obs-container.street-view-enabled.street-view-stacked:not(.fullscreen-enabled) #obs {
+  top: calc(50% + 55px);
+  bottom: 108px;
+  height: auto;
+  min-height: 0;
+  z-index: 2;
+}
+.street-view-toggle-control-wrap {
+  margin: 17px 10px 10px 10px;
+  margin-inline-end: 8px;
+}
+.street-view-toggle-control {
+  background: #fff;
+  border: 0;
+  border-radius: 2px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+  height: 40px;
+  margin: 0;
+  padding: 0;
+  width: 40px;
+}
+.street-view-toggle-control:hover {
+  background: #f5f5f5;
+}
+.street-view-toggle-control.is-active {
+  background: #e5e5e5;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+.street-view-toggle-control img {
+  display: block;
+  height: 24px;
+  margin: 8px auto;
+  width: 24px;
+}
 #obs-container,
 #obs-container .container,
 #map, #observations-map {
-  height: 550px;
+  // Fill the viewport down to the footer instead of a fixed 550px so there is
+  // no white gap above the sticky footer. 420px = map top offset (240px:
+  // header + filters + stats + view controls) + sticky footer reserve (180px,
+  // see #bodywrapper margin-bottom / ::after above).
+  height: calc(100vh - 420px);
+  min-height: 550px;
 }
 #observations-map {
   background-color: #e3eaf6;
@@ -325,14 +522,45 @@ inat-taxon.split-taxon .icon {display: none;}
 #obs {
   background-color: white;
   padding: 0px;
-  height: 420px;
+  // Make the list nearly as tall as the Google Map, but stop short of the
+  // bottom so it doesn't cover the map's bottom-right native controls (the
+  // Street View pegman and camera buttons). The map/container is
+  // calc(100vh - 420px) with a 550px min-height (see the #obs-container/#map
+  // rule above); subtract the 55px top offset below plus a ~108px bottom
+  // clearance (163px total) so the pegman/camera stay visible.
+  height: calc(100vh - 583px);
+  min-height: 388px;
   overflow-x: hidden;
   overflow-y: scroll;
-  position: relative;
-  top: 15px;
+  // Anchor the list to the full-bleed #obs-container (position:relative, full
+  // map width) and pin it to the map's right edge. Using the Bootstrap column
+  // inside the centered .container-fixed (1157px) left it drifting further from
+  // the map's right edge as the window grew; absolute positioning keeps it a
+  // fixed 15px from the map's right edge at any width. The map's right edge is
+  // always the viewport edge (Street View only shifts the map's left edge), so
+  // this stays correct with Street View open too.
+  position: absolute;
+  width: 360px;
+  inset-inline-end: 15px;
+  // Pushed down so the observation list does not overlap the top toolbar
+  // (map/grid/list, places, redo-search) that sits over the map.
+  top: 55px;
+}
+// Bootstrap grid columns are position:relative, which would trap #obs's
+// absolute positioning inside the narrow, centered .container-fixed. Make the
+// column static so #obs instead anchors to the full-width #obs-container and can
+// pin to the map's right edge on any window width.
+#maprow > .col-xs-4 {
+  position: static;
 }
 #maprow {
-  position: relative;
+  // Intentionally NOT position:relative so the absolutely-positioned map
+  // overlays inside it (#map-controls, #map-legend-control) anchor to the
+  // full-bleed #obs-container instead of the centered, width-limited
+  // .container-fixed (1157px). Anchoring to #maprow shifted them right by the
+  // container's side margin, so on wide screens the zoom/fullscreen buttons
+  // drifted away from the map's left edge. (#obs-container is position:relative
+  // and spans the full map width.)
   height: 0;
 }
 .fullscreen-enabled #maprow,
@@ -353,7 +581,11 @@ inat-taxon.split-taxon .icon {display: none;}
 }
 #map-legend-control {
   position: absolute;
-  top: 500px;
+  // Pin to the map's bottom-left, vertically aligned with Google's bottom-right
+  // camera control (same offset from the map bottom edge). Using bottom instead
+  // of a fixed top keeps this correct as the map grows with the viewport.
+  bottom: 30px;
+  top: auto;
   inset-inline-start: 15px;
 }
 #map-legend {
@@ -392,7 +624,7 @@ inat-taxon.split-taxon .icon {display: none;}
   inset-inline-start: 20px;
 }
 .fullscreen-enabled #map-legend-control {
-  bottom: 40px;
+  bottom: 20px;
   top: auto;
   inset-inline-start: 20px;
 }
@@ -415,7 +647,7 @@ inat-taxon.split-taxon .icon {display: none;}
 
 [dir="rtl"] #filters h1 {
   float: right;
-} 
+}
 
 #filter-container,
 #filters .primary-filters {
@@ -600,6 +832,14 @@ inat-taxon.split-taxon .icon {display: none;}
 #obs-container .observation { position: relative; }
 #obs .observation:hover {
   background-color: #EEF8DE;
+}
+// Selected list item (map pan + Street View target); inset so layout size is unchanged.
+#obs observation-snippet.is-list-selected .observation {
+  background-color: #C5E3A8;
+  box-shadow: inset 0 0 0 2px #5a9200;
+}
+#obs observation-snippet.is-list-selected .observation:hover {
+  background-color: #B5DB98;
 }
 #obs-container .observation .userimage {
   width: 36px;
@@ -882,7 +1122,7 @@ inat-taxon.split-taxon .icon {display: none;}
     margin-inline-end: 12px;
     padding-bottom: 2px;
   }
-  
+
   #map-shape-controls {
     padding-top: 1px;
     float: right;
